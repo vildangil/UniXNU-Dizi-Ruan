@@ -60,6 +60,9 @@ archives = [
     "build-keystore-probe.py",
     # The GOP display (package/LegacyDisplayProbe.cpp + GopFramebuffer NativeLegacyDisplay with package/gopfb-*.patch), bound to
     # the original IOMobileFramebufferLegacy of the previous dizi kernel (out/.../kernel); CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y.
+    # The Adreno 710 (ruan port, ruan-adreno=1): UniXNU's Adreno740 driver + ArmSmmu4K/AdrenoPM4 kits with patches/adreno/ and
+    # package/RuanAdrenoGlue.cpp, force-loaded through CONFIG_XNU_EXTRA_LD_ARCHIVES (dizi_defconfig).
+    "build-ruan-adreno.py",
     "build-gop-legacy-display.py",
 ]
 
@@ -150,6 +153,8 @@ kernel_args = ["serial=3", "debug=0x14e", "cpus=8", "smp=1", "armcpu-spi-ipi=1",
   # data-persist=2: the Data disk keeps its changed pages in a store window at the end of the unixnu partition (ShengUfs, RamBlock
   # PersistOverlay); with the 16 GiB seed (seed-data-grow.py --gib 16) Settings shows 17 GB. data-reset=1 once makes the store anew.
   "data-persist=2",
+  # More of the ruan port's defaults (ramoops, touch IRQ, battery and backlight control, Adreno power-up and governor, zero-copy
+  # DPU scanout, wallpaper data protection) are built into the kernel: patches/xnu/dizi-default-bootargs.patch.
   "fb-wc=1", "aks=1", "offline-key-events=1",
   "ruan=1", "ruan_touch=1", "garnet_buttons=1", "ruan-cpufreq=3", "ruan-usbdbg=1",
   "offline-hid-input=1", "offline-hid-home=1", "sheng-touch-hid=1", "ruan-usbdbg-arena=1"]
@@ -183,7 +188,10 @@ owned_memory_outside_ranges = 16
 #   0x830000000+256M   "HYP Reserved" in diziPkg's UEFI memory map
 #   0x8bab00000+6M     not System RAM (the hole the 0x7A000000 window overlapped)
 #   0x8bcf00000+49M    not System RAM, up to the 0x8c0000000 bank
-owned_memory_outside_reserved = ["0x80000000:0x80000000", "0x830000000:0x10000000", "0x8BAB00000:0x600000", "0x8BCF00000:0x3100000"]
+#   0x8b8b00000+16M    the GPU pool (package/RuanGmuBoard.h RUAN_GPU_POOL_BASE, as on ruan): GMU page tables, HFI queues, rings
+#                      and SQE need contiguous memory the VM never touches. Without it the GMU never boots (s3_gx "GMU/HFI not ready").
+owned_memory_outside_reserved = ["0x80000000:0x80000000", "0x830000000:0x10000000", "0x8BAB00000:0x600000", "0x8BCF00000:0x3100000",
+                                 "0x8B8B00000:0x1000000"]
 # The Data seed (make-data-seed.py, --data-ramdisk) is packed: DarwinBoot publishes it as PackedRAMDisk for NativeRamBlock.
 packed_data_ramdisk = true
 

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""dizi: the ruan port's script (https://github.com/F-e-n-y-x/UniXNU-iPadOS-on-Redmi-Pad-Pro-5G, unixnu-ruan/scripts, commit 72cc448),
-unchanged apart from these notes and the disabled accelerator stage.
+"""dizi: the ruan port's script, unchanged (F-e-n-y-x/UniXNU-iPadOS-on-Redmi-Pad-Pro-5G agy-15-11-26, unixnu-ruan/scripts).
 ruan: bind the owned GOP backend to the unchanged original IOMobileFramebufferLegacy (21H461) and archive it with the
 board probe, as build/native-legacy-display/libNativeLegacyDisplay.late.a, which build-xnu-4k-baseline.sh force-loads
 when CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y.
@@ -128,10 +127,8 @@ NAMED = {184: ' virtual bool isMainDisplay();\n', 188: ' virtual IOReturn getDot
          337: ' virtual IOReturn collectCompletionReports(uint32_t,void *,uint32_t *,uint32_t)=0;\n',
          288: ' virtual bool startHardware();\n', 301: ' virtual bool getRefreshAttributes(uint64_t *,bool);\n',
          354: ' virtual int applyStateRequest(OriginalLegacyStateRequest *,bool);\n',
-         # dizi: slot 345, the abstract boolean the original family calls when a swap-wait gives up after 5 s ("CommandWake didn't
-         # happen even after 5 seconds ... cancelling swaps"). GopFramebuffer implements it as cancelSwapsAfterTimeout under
-         # NATIVE_LEGACY_CANCEL_SWAPS (compiled in below); as a guarded leaf it panicked (the ruan port's rbu70, gopfb-zz-slot345-timing).
-         345: ' virtual bool cancelSwapsAfterTimeout()=0;\n'}
+         # rbu72: slot 345 (abstract) is the TimingEnable query the family makes after a swap-wait timeout; gopfb-zz-slot345-timing.patch answers it.
+         345: ' virtual bool isTimingEnabled()=0;\n'}
 for i in range(168, 358):
     header += NAMED.get(i) or (f' virtual __attribute__((noreturn)) void opaque{i}()=0;\n' if i in pure else
                                f' virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque{i}();\n')
@@ -181,9 +178,6 @@ def compile_cxx(source, obj):
         elif not value.startswith(('-W', '-DXNU_BOOT_PROGRESS=')):
             command.append(value)
         i += 1
-    # dizi: the display backend handles slot 345 (cancelSwapsAfterTimeout) instead of panicking.
-    if Path(source).name == 'NativeLegacyDisplay.cpp':
-        command += ['-DNATIVE_LEGACY_CANCEL_SWAPS=1']
     command += ['-mgeneral-regs-only', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                 '-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator', '-Wno-reorder-init-list',
                 '-Wno-deprecated-enum-enum-conversion', '-Wno-missing-designated-field-initializers',
@@ -431,9 +425,7 @@ usb_debug_obj = compile_cxx(PROBE_SOURCE.parent / 'UsbDebugCdc.cpp', OUT / 'UsbD
 print(f'PASS: NativeHidInput bound to the original IOHIDDevice ({len(hid_bindings)} bindings, owned {hid_owned})')
 
 # Stage S6: Build staged AGXAccelerator (IOAcceleratorES subclass for Metal discovery)
-# dizi: no Adreno accelerator stage (ruan's GPU work is experimental and not built here); the sheng-era
-# scripts/build-adreno740-accelerator.py in this repository is not for dizi.
-accel_script = ROOT / 'scripts/build-adreno740-accelerator.dizi-disabled'
+accel_script = ROOT / 'scripts/build-adreno740-accelerator.py'
 accel_objects = []
 if accel_script.exists():
     run([sys.executable, str(accel_script)])
@@ -442,6 +434,15 @@ if accel_script.exists():
         accel_bindings_renamed = OUT / 'accel-original-bindings.o'
         shutil.copy2(accel_dir / 'original-bindings.o', accel_bindings_renamed)
         accel_objects = [accel_dir / 'NativeAdrenoAccelerator.late.o', accel_bindings_renamed]
+
+# The GPU hand-off presenter (UniXNU-sheng build-gop-legacy-display.py): NativeGOPPresenter, its static initializer run by
+# LegacyDisplayProbe.cpp beside the display's (fb-gpu=2: the Metal plugin's GPU copy into the scanout).
+print(run([sys.executable, str(ROOT / 'scripts/build-arm-driver.py'), 'NativeGOPPresenter'], text=True), end='')
+gop = ROOT / 'build/native-gop-presenter'
+gop_late = gop / 'NativeGOPPresenter.late.o'
+run([shutil.which('llvm-objcopy'), '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeGOPPresenter.cpp',
+     str(gop / 'NativeGOPPresenter.o'), str(gop_late)])
+accel_objects.append(gop_late)
 
 archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
@@ -452,7 +453,8 @@ sources = [GOPFB / 'NativeLegacyDisplay.cpp', GOPFB / 'NativeLegacyRequest.h',
            GOPFB / 'OriginalMobileFramebufferABI.h', PROBE_SOURCE, OUT / 'OriginalLegacyFramebufferABI.h', *GOPFB_PATCHES,
            HID_SOURCE, PROBE_SOURCE.parent / 'HidInputProbe.cpp', OUT / 'OriginalHidDeviceABI.h',
            *(PROBE_SOURCE.parent / n for n in ('UsbDebugCdc.cpp', 'UsbDebugCdc.h', 'UsbDebugHw.h', 'UsbDebugCommands.h',
-                                               'UsbDebugWire.h', 'SmmuBypass.h', 'UsbDebugFiles.h'))]
+                                               'UsbDebugWire.h', 'SmmuBypass.h', 'UsbDebugFiles.h')),
+           GOPFB / 'NativeGOPPresenter.cpp', GOPFB / 'NativeGOPWire.h']
 (OUT / 'build-report.json').write_text(json.dumps(dict(
     source_sha256={str(path.relative_to(ROOT)): sha(path) for path in sources},
     original_candidate_sha256=sha(candidate), original_audit_sha256=sha(audit_out),

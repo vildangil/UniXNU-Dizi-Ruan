@@ -9,6 +9,18 @@
 
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
+// ShengUfs (NativeUfs.cpp): the display SMMU bank state for direct scanout, shown by USB `dpu`
+extern "C" volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
+extern "C" volatile uint32_t native_ufs_dpu_smmu[24] __attribute__((weak_import));
+extern "C" volatile uint32_t native_ufs_dpu_check[8] __attribute__((weak_import));
+extern "C" void ruan_cpufreq_report(char *, unsigned) __attribute__((weak_import));
+// patches/xnu/ruan-idle-wfi.patch and RuanInput.c: idle mode, WFIs per CPU, display power state (USB `cpu`, power/plan.md)
+extern "C" uint32_t ruan_idle_wfi_us __attribute__((weak_import)), ruan_idle_wfi_sleep_us __attribute__((weak_import));
+extern "C" uint64_t ruan_idle_wfi_count[8] __attribute__((weak_import));
+extern "C" volatile uint32_t ruan_screen_off __attribute__((weak_import)), ruan_sleeping __attribute__((weak_import)),
+    ruan_screen_changes __attribute__((weak_import));
+extern "C" unsigned armcpu_stats_row(unsigned, char *, unsigned) __attribute__((weak_import));   // ArmCpu.cpp, USB `cpu` (per-core rows need diag=1)   // RuanCpuFreq.c, USB `cpufreq`
+extern "C" volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));   // NativeLegacyDisplay direct-scanout counters
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <string.h>
@@ -28,6 +40,12 @@
 extern "C" int ruan_backlight_set_level(uint32_t level) __attribute__((weak_import));
 extern "C" int ruan_backlight_reg(uint8_t reg, int value) __attribute__((weak_import));
 extern "C" struct ruan_backlight_state g_ruan_backlight __attribute__((weak_import));
+extern "C" char ruan_bl_mirror_status[96] __attribute__((weak_import));
+extern "C" volatile uint32_t ruan_touch_multi __attribute__((weak_import));   // RuanInput.c / novatek: multi-finger reports
+extern "C" volatile uint32_t ruan_touch_maxfingers __attribute__((weak_import));
+extern "C" volatile uint32_t ruan_touch_lastmulti[4] __attribute__((weak_import));
+extern "C" volatile uint32_t focaltech_heartbeats __attribute__((weak_import));   // RuanTouch.c: resting-finger heartbeat posts
+extern "C" volatile int32_t ruan_panel120_stats[36] __attribute__((weak_import));   // RuanPanel120.c, USB `panel120`   // RuanBacklight.cpp, the second SY7758
 
 extern "C" {
 #include "SmmuBypass.h"
@@ -38,6 +56,7 @@ extern void boot_progress_stage(const char *text) __attribute__((weak_import));
 
 // package/LegacyDisplayProbe.cpp (ruan): the GOP scanout NativeLegacyDisplay copies frames into.
 extern volatile uint64_t native_legacy_gop_virtual __attribute__((weak_import));
+extern "C" void native_legacy_direct_snapshot(void) __attribute__((weak_import));   // GopFramebuffer: copy the scanned-out surface into the boot memory
 extern volatile uint64_t native_legacy_gop_physical __attribute__((weak_import));
 extern volatile uint64_t native_legacy_gop_bytes __attribute__((weak_import));
 extern volatile uint32_t native_legacy_gop_width __attribute__((weak_import));
@@ -54,6 +73,14 @@ extern volatile uint32_t native_adreno_metal_opens __attribute__((weak_import));
 extern volatile uint32_t native_adreno_metal_property_reads __attribute__((weak_import));
 extern char native_adreno_last_property[64] __attribute__((weak_import));
 extern char native_adreno_last_client[64] __attribute__((weak_import));
+extern uint32_t ruan_iomfb_calls[128] __attribute__((weak_import)), ruan_iomfb_errors[128] __attribute__((weak_import));
+extern int32_t ruan_iomfb_last[128] __attribute__((weak_import));
+extern volatile uint64_t ruan_slot345_calls __attribute__((weak_import)), ruan_retire_refused __attribute__((weak_import)),
+    ruan_rekicks __attribute__((weak_import)), native_legacy_swap_timeouts __attribute__((weak_import));
+extern volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
+extern volatile uint64_t native_legacy_copy_last __attribute__((weak_import)), native_legacy_copy_max __attribute__((weak_import));
+extern volatile uint64_t (*native_legacy_ring)[2] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_ring_cap __attribute__((weak_import)), native_legacy_ring_count __attribute__((weak_import));
 
 extern volatile uint32_t native_legacy_swap_accepted_count __attribute__((weak_import));
 extern volatile uint32_t native_legacy_swap_rejected_count __attribute__((weak_import));
@@ -69,6 +96,8 @@ extern volatile uint64_t native_legacy_vsync_events[6] __attribute__((weak_impor
 extern volatile uint32_t ruan_touch_events __attribute__((weak_import));
 extern volatile uint32_t ruan_button_events __attribute__((weak_import));
 extern char ruan_input_row[96] __attribute__((weak_import));
+extern char ruan_buttons_row[96] __attribute__((weak_import));
+extern volatile uint32_t ruan_key_presses[3] __attribute__((weak_import));
 extern "C" void hakios_touch_post(uint32_t, uint32_t, uint32_t, uint32_t) __attribute__((weak_import));
 
 // package/BootReset.c: probe the PMIC reboot-reason cell; write "bootloader" into it and read it back.
@@ -76,7 +105,12 @@ extern int boot_reset_probe(char *text, unsigned cap) __attribute__((weak_import
 extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 extern struct msgbuf *msgbufp;   // bsd/kern/subr_log.c (XNU_KERNEL_PRIVATE in sys/msgbuf.h)
 extern const char *ruan_wifi_status_str(void) __attribute__((weak_import));
+extern unsigned ruan_wifi_log(unsigned i, char *out, unsigned len) __attribute__((weak_import));   // RuanWifiWpss.cpp, USB `wifi.log`
 extern const char *ruan_audio_status_str(void) __attribute__((weak_import));
+extern "C" const char *ruan_bt_status_str(void) __attribute__((weak_import));                      // RuanBluetooth.cpp, USB `bt`
+extern "C" unsigned ruan_bt_log(unsigned i, char *out, unsigned len) __attribute__((weak_import));   // RuanBluetooth.cpp, USB `bt.log`
+extern const char *ruan_video_status_str(void) __attribute__((weak_import));                      // RuanVideo.cpp, USB `video`
+extern unsigned ruan_video_log(unsigned i, char *out, unsigned len) __attribute__((weak_import));  // RuanVideo.cpp, USB `video.log`
 
 // The boot-progress banner prints this (package/BootProgress.c defines it weak; this definition wins when linked).
 char ruan_usb_short[48] = "usb: off";
@@ -522,7 +556,7 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     if (strEq(raw, "ping")) {
         s.reply.writeStr("[usb] PONG ruan\r\n");
     } else if (strEq(raw, "features") || strEq(raw, "help")) {
-        s.reply.writeStr("FEATURES: ping status bootargs display usb touch battery wifi audio replay screen.snapshot screen.start screen.stop screen.configure reboot.status reboot reboot.fastboot ls cat dmesg gpu\r\n");
+        s.reply.writeStr("FEATURES: ping status bootargs display usb touch battery wifi wifi.log bt bt.log video video.log audio replay screen.snapshot screen.start screen.stop screen.configure reboot.status reboot reboot.fastboot ls cat dmesg gpu\r\n");
     } else if (strEq(raw, "wifi") || strEq(raw, "wlan")) {
         if (&ruan_wifi_status_str && ruan_wifi_status_str) {
             snprintf(buf, sizeof(buf), "[usb] WIFI: %s\r\n", ruan_wifi_status_str());
@@ -530,6 +564,25 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             snprintf(buf, sizeof(buf), "[usb] WIFI: driver not linked\r\n");
         }
         s.reply.writeStr(buf);
+    } else if (strEq(raw, "wifi.log")) {
+        // the WPSS note, services, crash reason, firmware files, last scan, then the module's log ring (up to 261 lines, ~30 KiB)
+        unsigned i = 0;
+        for (; &ruan_wifi_log && ruan_wifi_log(i, buf, sizeof(buf)); ++i) s.reply.writeStr(buf);
+        if (!i) s.reply.writeStr("[usb] WIFI.LOG: not linked\r\n");
+    } else if (strEq(raw, "bt") || strEq(raw, "bluetooth")) {
+        snprintf(buf, sizeof(buf), "[usb] BT: %s\r\n", &ruan_bt_status_str ? ruan_bt_status_str() : "driver not linked");
+        s.reply.writeStr(buf);
+    } else if (strEq(raw, "bt.log")) {
+        unsigned i = 0;   // the last 32 lines: survey, DMA slot, power results, controller log
+        for (; &ruan_bt_log && ruan_bt_log(i, buf, sizeof(buf)); ++i) s.reply.writeStr(buf);
+        if (!i) s.reply.writeStr("[usb] BT.LOG: empty or not linked\r\n");
+    } else if (strEq(raw, "video") || strEq(raw, "vpu")) {
+        snprintf(buf, sizeof(buf), "[usb] VIDEO: %s\r\n", &ruan_video_status_str ? ruan_video_status_str() : "driver not linked");
+        s.reply.writeStr(buf);
+    } else if (strEq(raw, "video.log")) {
+        unsigned i = 0;
+        for (; &ruan_video_log && ruan_video_log(i, buf, sizeof(buf)); ++i) s.reply.writeStr(buf);
+        if (!i) s.reply.writeStr("[usb] VIDEO.LOG: not linked\r\n");
     } else if (strEq(raw, "audio") || strEq(raw, "sound")) {
         if (&ruan_audio_status_str && ruan_audio_status_str) {
             snprintf(buf, sizeof(buf), "[usb] AUDIO: %s\r\n", ruan_audio_status_str());
@@ -562,6 +615,7 @@ static void handleCommand(TerminalSession &s, const char *raw) {
                      g_ruan_backlight.dev_id, (unsigned long long)g_ruan_backlight.updates_count, g_ruan_backlight.errors,
                      g_ruan_backlight.last_irq, g_ruan_backlight.status);
             s.reply.writeStr(buf);
+            if (&ruan_bl_mirror_status) {snprintf(buf, sizeof(buf), "[usb] BACKLIGHT %s\r\n", ruan_bl_mirror_status); s.reply.writeStr(buf);}
         }
     } else if (strEq(raw, "battery") || strEq(raw, "power")) {
         // g_ruan_battery declared at file scope in extern "C" block above (weak_import)
@@ -626,6 +680,48 @@ static void handleCommand(TerminalSession &s, const char *raw) {
                  &native_legacy_vsync_events ? (unsigned long long)native_legacy_vsync_events[4] : 0ULL,
                  &native_legacy_vsync_events ? (unsigned long long)native_legacy_vsync_events[5] : 0ULL);
         s.reply.writeStr(buf);
+        if (&ruan_slot345_calls && &native_legacy_swapstat) {
+            // rbu81: the family's 5 s swap-wait timeouts (slot 345), refused retirements, 1 s re-kicks, copy time (ticks), swapstat[0..15].
+            size_t at = (size_t)snprintf(buf, sizeof(buf), "[usb] PACING slot345=%llu timeouts=%llu retire_refused=%llu rekicks=%llu copy_last=%llu copy_max=%llu stat",
+                                         (unsigned long long)ruan_slot345_calls, &native_legacy_swap_timeouts ? (unsigned long long)native_legacy_swap_timeouts : 0ull,
+                                         (unsigned long long)ruan_retire_refused, (unsigned long long)ruan_rekicks,
+                                         (unsigned long long)native_legacy_copy_last, (unsigned long long)native_legacy_copy_max);
+            for (unsigned i = 0; i < 16 && at < sizeof(buf) - 12; ++i) at += (size_t)snprintf(buf + at, sizeof(buf) - at, " %u", native_legacy_swapstat[i]);
+            strlcat(buf, "\r\n", sizeof(buf));
+            s.reply.writeStr(buf);
+        }
+        if (&native_legacy_ring && native_legacy_ring && &native_legacy_ring_cap && native_legacy_ring_cap) {
+            // rbu81: the newest 16 swap events as <ms since boot>:<event> (1 validated = submitted, 6 retired, ...), then the intervals
+            // between submissions (event 1) among the newest 64 events, in ms.
+            const uint32_t n = native_legacy_ring_count, mask = native_legacy_ring_cap - 1, shown = n < 16 ? n : 16;
+            size_t at = (size_t)snprintf(buf, sizeof(buf), "[usb] SWAPS");
+            for (uint32_t k = n - shown; k != n && at < sizeof(buf) - 24; ++k)
+                at += (size_t)snprintf(buf + at, sizeof(buf) - at, " %llu:%u", (unsigned long long)(native_legacy_ring[k & mask][0] / 1000),
+                                       (unsigned)(native_legacy_ring[k & mask][1] >> 56));
+            strlcat(buf, "\r\n", sizeof(buf));
+            s.reply.writeStr(buf);
+            at = (size_t)snprintf(buf, sizeof(buf), "[usb] SUBMIT-MS");
+            uint64_t prev = 0;
+            const uint32_t span = n < 64 ? n : 64;
+            for (uint32_t k = n - span; k != n && at < sizeof(buf) - 12; ++k) {
+                if ((native_legacy_ring[k & mask][1] >> 56) != 1) continue;
+                const uint64_t us = native_legacy_ring[k & mask][0];
+                if (prev) at += (size_t)snprintf(buf + at, sizeof(buf) - at, " %llu", (unsigned long long)((us - prev) / 1000));
+                prev = us;
+            }
+            strlcat(buf, "\r\n", sizeof(buf));
+            s.reply.writeStr(buf);
+        }
+        if (&ruan_iomfb_calls) {
+            // rbu80: the IOMobileFramebuffer methods called so far, as selector:calls/failures(last IOReturn).
+            size_t at = (size_t)snprintf(buf, sizeof(buf), "[usb] IOMFB methods:");
+            for (unsigned sel = 0; sel < 128 && at < sizeof(buf) - 24; ++sel)
+                if (ruan_iomfb_calls[sel])
+                    at += (size_t)snprintf(buf + at, sizeof(buf) - at, " %u:%u/%u(%x)", sel, ruan_iomfb_calls[sel], ruan_iomfb_errors[sel],
+                                           (unsigned)ruan_iomfb_last[sel]);
+            strlcat(buf, "\r\n", sizeof(buf));
+            s.reply.writeStr(buf);
+        }
     } else if (strStarts(raw, "display.stress")) {
         const char *p = raw + 14;
         bool ok = false;
@@ -693,6 +789,130 @@ static void handleCommand(TerminalSession &s, const char *raw) {
                  &ruan_button_events ? ruan_button_events : 0u,
                  &ruan_input_row ? ruan_input_row : "");
         s.reply.writeStr(buf);
+        if (&ruan_key_presses) {
+            // hardware presses (RuanButtons.c) apart from button events, which include USB button.lock
+            snprintf(buf, sizeof(buf), "[usb] INPUT: presses power=%u volup=%u voldown=%u | %s\r\n", ruan_key_presses[0],
+                     ruan_key_presses[1], ruan_key_presses[2], &ruan_buttons_row ? ruan_buttons_row : "");
+            s.reply.writeStr(buf);
+        }
+        if (&ruan_touch_multi) {
+            snprintf(buf, sizeof(buf), "[usb] INPUT: multi-finger reports %u, most fingers %u, last ids %#x at %08x %08x %08x\r\n",
+                     ruan_touch_multi, ruan_touch_maxfingers, ruan_touch_lastmulti[0], ruan_touch_lastmulti[1], ruan_touch_lastmulti[2], ruan_touch_lastmulti[3]);
+            s.reply.writeStr(buf);
+        }
+        if (&focaltech_heartbeats) {
+            snprintf(buf, sizeof(buf), "[usb] INPUT: resting-finger heartbeats %u\r\n", focaltech_heartbeats);
+            s.reply.writeStr(buf);
+        }
+    } else if (strEq(raw, "dpu")) {
+        // Read-only DPU probe (docs/research/dpu-scanout-sm7435.md step a): which pipe scans out the boot buffer, its format and
+        // stride, the CTL's active pipes/flush, and INTF1's frame counter. MDP block 0xae00000 + 0x84000 from the live DT.
+        static OSSharedPtr<IOMemoryMap> mdpMap;
+        static uintptr_t mdp;
+        if (!mdp) mdp = mapRangeUncached(0xae00000, 0x84000, mdpMap);
+        if (!mdp) {
+            s.reply.writeStr("[usb] DPU: map failed\r\n");
+        } else {
+            auto r = [](uintptr_t a) { return *reinterpret_cast<volatile uint32_t *>(a); };
+            {
+                const volatile uint32_t *sm = &native_ufs_dpu_smmu ? native_ufs_dpu_smmu : nullptr;
+                const volatile uint32_t *ck = &native_ufs_dpu_check ? native_ufs_dpu_check : nullptr;
+                snprintf(buf, sizeof(buf), "[usb] DPU smmu: state=%08x s0=%08x m=%08x smr=%08x s2cr=%08x cbar=%08x cba2r=%08x sctlr=%08x fsr=%08x chk=%08x %08x %08x %08x\r\n",
+                         &native_ufs_dpu_state ? native_ufs_dpu_state : 0xffffffffu, sm ? sm[0] : 0, sm ? sm[4] : 0, sm ? sm[5] : 0, sm ? sm[6] : 0,
+                         sm ? sm[7] : 0, sm ? sm[8] : 0, sm ? sm[9] : 0, sm ? sm[22] : 0, ck ? ck[0] : 0, ck ? ck[3] : 0, ck ? ck[4] : 0, ck ? ck[7] : 0);
+                s.reply.writeStr(buf);
+                const volatile uint32_t *dc = &native_legacy_direct ? native_legacy_direct : nullptr;
+                snprintf(buf, sizeof(buf), "[usb] DPU direct: flips=%u mapped=%u mapfail=%u slowlatch=%u maxlatch=%u slot6=%u slot7_fallback=%u toboot=%u fencewait=%u\r\n",
+                         dc ? dc[0] : 0, dc ? dc[1] : 0, dc ? dc[2] : 0, dc ? dc[3] : 0, dc ? dc[4] : 0, dc ? dc[6] : 0, dc ? dc[7] : 0, dc ? dc[8] : 0, dc ? dc[9] : 0);
+                s.reply.writeStr(buf);
+            }
+            snprintf(buf, sizeof(buf), "[usb] DPU: hw=%08x ctl0 flush=%08x intf_active=%08x pipes_active=%08x\r\n",
+                     r(mdp), r(mdp + 0x16018), r(mdp + 0x160f4), r(mdp + 0x160fc));
+            s.reply.writeStr(buf);
+            static const struct { const char *name; uint32_t off; } pipes[] = {{"vig0", 0x5000}, {"dma0", 0x25000}, {"dma1", 0x27000}};
+            for (const auto &p : pipes) {
+                const uintptr_t b = mdp + p.off;
+                snprintf(buf, sizeof(buf),
+                         "[usb] DPU %s: size=%08x img=%08x xy=%08x addr0=%08x stride0=%08x fmt=%08x unpack=%08x op=%08x 48=%08x\r\n",
+                         p.name, r(b), r(b + 0x08), r(b + 0x0c), r(b + 0x14), r(b + 0x24), r(b + 0x30), r(b + 0x34), r(b + 0x38),
+                         r(b + 0x48));
+                s.reply.writeStr(buf);
+            }
+            const uint32_t f0 = r(mdp + 0x360ac), l0 = r(mdp + 0x360b0);
+            IOSleep(100);
+            snprintf(buf, sizeof(buf), "[usb] DPU intf1: frames %u -> %u in 100 ms, line %u -> %u\r\n", f0, r(mdp + 0x360ac), l0,
+                     r(mdp + 0x360b0));
+            s.reply.writeStr(buf);
+        }
+    } else if (strEq(raw, "cpu")) {
+        char row[480];
+        if (&ruan_idle_wfi_count && &ruan_screen_off) {
+            // idle: spin (ruan-idle-wfi-us=0) or WFI bounded by us=; sleep-us= the bound while asleep (0 = awake)
+            const volatile uint64_t *w = ruan_idle_wfi_count;
+            snprintf(buf, sizeof(buf), "[usb] IDLE: %s us=%u sleep-us=%u wfi %llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu | screen-off %u sleep %u changes %u\r\n",
+                     ruan_idle_wfi_us || ruan_idle_wfi_sleep_us ? "wfi" : "spin", ruan_idle_wfi_us, ruan_idle_wfi_sleep_us,
+                     w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], ruan_screen_off, ruan_sleeping, ruan_screen_changes);
+            s.reply.writeStr(buf);
+        }
+        for (unsigned i = 0; &armcpu_stats_row && i < 32 && armcpu_stats_row(i, row, sizeof(row)) != 0; i++) {
+            snprintf(buf, sizeof(buf), "[usb] %s\r\n", row);
+            s.reply.writeStr(buf);
+        }
+    } else if (strEq(raw, "panel120")) {
+        // [0] 0x120 switched, 0x60 dry run ok, negative = refused step (docs/research/120hz/plan.md); [7]/[8] mHz before/after
+        if (&ruan_panel120_stats) {
+            const volatile int32_t *p = ruan_panel120_stats;
+            snprintf(buf, sizeof(buf), "[usb] PANEL120: result %#x hsync %#x vper %u->%u dsi_total %#x->%#x activeV %#x cfg %#x prog %#x mHz %d->%d line %d underrun %d->%d dsi_err %#x st %#x\r\n",
+                     (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[9], (unsigned)p[3], (unsigned)p[10], (unsigned)p[4], (unsigned)p[5],
+                     (unsigned)p[6], (int)p[7], (int)p[8], (int)p[11], (int)p[12], (int)p[13], (unsigned)p[14], (unsigned)p[15]);
+            s.reply.writeStr(buf);
+            // [16..31] perf step (docs/research/120hz/underrun.md)
+            snprintf(buf, sizeof(buf), "[usb] PANEL120: mdp kHz %d->%d pll0 %#x rcg %#x vig0 qos %#x danger %#x safe %#x creq %#x %#x cdp %#x perf %d intr %#x upos %d fifo %#x phy %#x tmo %#x fifo0 %#x phy0 %#x fetch %d db %#x\r\n",
+                     (int)p[16], (int)p[17], (unsigned)p[18], (unsigned)p[19], (unsigned)p[20], (unsigned)p[21], (unsigned)p[22], (unsigned)p[23],
+                     (unsigned)p[24], (unsigned)p[25], (int)p[26], (unsigned)p[27], (int)p[28], (unsigned)p[29], (unsigned)p[30], (unsigned)p[31],
+                     (unsigned)p[32], (unsigned)p[33], (int)p[34], (unsigned)p[35]);
+        } else snprintf(buf, sizeof(buf), "[usb] PANEL120: not linked\r\n");
+        s.reply.writeStr(buf);
+    } else if (strEq(raw, "cpufreq")) {
+        char row[160] = "not linked";
+        if (&ruan_cpufreq_report) ruan_cpufreq_report(row, sizeof(row));
+        snprintf(buf, sizeof(buf), "[usb] CPUFREQ: %s\r\n", row);
+        s.reply.writeStr(buf);
+    } else if (strEq(raw, "dpu.flip")) {
+        // Step b (docs/research/dpu-scanout-sm7435.md): point VIG0 at our own buffer (colour bars, below 4 GiB, contiguous) for
+        // 3 s, then back to the boot buffer. Shows whether the display can scan out a buffer we own without a copy.
+        static OSSharedPtr<IOMemoryMap> mdpMap;
+        static uintptr_t mdp;
+        if (!mdp) mdp = mapRangeUncached(0xae00000, 0x84000, mdpMap);
+        const uint32_t w = 1600, h = 2560, stride = 6400, size = stride * h;
+        // second buffer inside the UEFI splash carve-out (0xb8000000 + 0x2b00000, DT): the display already reads this region
+        static OSSharedPtr<IOMemoryMap> fbMap;
+        static uintptr_t fbVa;
+        const uint64_t phys = 0xb9000000ULL;
+        if (!fbVa) fbVa = mapRangeUncached(phys, size, fbMap);
+        if (!mdp || !fbVa) {
+            s.reply.writeStr("[usb] DPU flip: map failed\r\n");
+        } else {
+            volatile uint32_t *px = reinterpret_cast<volatile uint32_t *>(fbVa);
+            static const uint32_t bars[8] = {0xffffffff, 0xffffff00, 0xff00ffff, 0xff00ff00, 0xffff00ff, 0xffff0000, 0xff0000ff, 0xff000000};
+            for (uint32_t y = 0; y < h; y++)
+                for (uint32_t x = 0; x < w; x++) px[y * (stride / 4) + x] = bars[x * 8 / w];
+            __asm__ volatile("dsb sy" ::: "memory");
+            volatile uint32_t *addr0 = reinterpret_cast<volatile uint32_t *>(mdp + 0x5000 + 0x14);
+            volatile uint32_t *flush = reinterpret_cast<volatile uint32_t *>(mdp + 0x16018);
+            const uint32_t boot = *addr0;
+            const uint32_t f0 = *reinterpret_cast<volatile uint32_t *>(mdp + 0x360ac);
+            *addr0 = (uint32_t)phys;
+            *flush = 0x1;   // VIG0
+            IOSleep(3000);
+            const uint32_t pending = *flush, f1 = *reinterpret_cast<volatile uint32_t *>(mdp + 0x360ac);
+            *addr0 = boot;
+            *flush = 0x1;
+            IOSleep(100);
+            snprintf(buf, sizeof(buf), "[usb] DPU flip: phys=%llx boot=%08x flush_after=%08x frames %u->%u restored flush=%08x\r\n",
+                     (unsigned long long)phys, boot, pending, f0, f1, *flush);
+            s.reply.writeStr(buf);
+        }
     } else if (strEq(raw, "usb") || strEq(raw, "usb.status")) {
         snprintf(buf, sizeof(buf),
                  "[usb] USB: cfg=%u mps=%u dtr=%u dsts=0x%08x gctl=0x%08x dctl=0x%08x phy2=0x%08x qhs=0x%08x qss=0x%08x events=%u resets=%u\r\n",
@@ -921,15 +1141,15 @@ static bool bringUpController(TerminalSession &s) {
     UsbHw &hw = s.hw;
     if (!hw.dmaVirt) {
         char why[96];
-        // dizi: ruan-usbdbg-arena=1 skips the allocation and takes the low-bank arena directly. On ruan the allocation failed
-        // and the arena (0x80D00000) is what worked; on dizi it succeeds in high memory, the Mac resets the port over and over
-        // and never configures it (usb r1424 c0), as if the firmware's mapping of the USB stream covered only the low bank.
-        uint32_t forceArena = 0;
+        // ruan-usbdbg-arena=1 (vildangil's dizi switch): skip the allocation and take the low-bank arena. dizi's allocation landed in
+        // high memory and the host reset the port over and over (usb r1424 c0); the UFS-root variant frees DarwinBoot's window, so ruan's
+        // allocation lands elsewhere too (build-ramroot.sh UFS=1 sets it).
+        uint32_t forceArena = 1;   // default on: the UFS-root build always needs it (saves 20 bytes of the 1000-byte command line)
         (void)PE_parse_boot_argn("ruan-usbdbg-arena", &forceArena, sizeof(forceArena));
         if (!forceArena) hw.dmaDesc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
             kernel_task,
             static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
-            DMA_TOTAL_BYTES, 0xFFFFFFF000ULL);
+            DMA_TOTAL_BYTES, 0xFFFFF000ULL);
         const IOReturn prep = hw.dmaDesc ? hw.dmaDesc->prepare() : kIOReturnNoMemory;
         addr64_t segLen = 0;
         if (hw.dmaDesc && prep == kIOReturnSuccess) {
@@ -1014,11 +1234,13 @@ static bool bringUpController(TerminalSession &s) {
     hw.wr(QSCRATCH_SS_PHY_CTRL, hw.rd(QSCRATCH_SS_PHY_CTRL) | QSCRATCH_LANE0_PWR_PRESENT);
 
     // 3. OEM UsbfnDwc3Dxe DwcInitialize (0x39cc..0x40e0): device CSFTRST, then configure DWC3 core
+    logStage("usb: DWC3 CSFTRST enter");
     hw.wr(DWC3_DCTL, (hw.rd(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP) | DWC3_DCTL_CSFTRST);
     for (unsigned i = 0; i < 100000; ++i) {
         if ((hw.rd(DWC3_DCTL) & DWC3_DCTL_CSFTRST) == 0u) break;
         IODelay(5);
     }
+    logStage("usb: DWC3 CSFTRST done");
 
     hw.wr(DWC3_DCTL, (hw.rd(DWC3_DCTL) & ~(0x1F000000u | DWC3_DCTL_RUN_STOP)) | 0x10F00000u);
     hw.wr(DWC3_GSBUSCFG0, hw.rd(DWC3_GSBUSCFG0) | 0x0Eu);
@@ -1108,7 +1330,12 @@ static void usbDebugThread(void *arg, int waitResult) {
     s->ramoops = reinterpret_cast<volatile const uint8_t *>(
         mapRangeUncached(J716F_RAMOOPS_BASE, J716F_RAMOOPS_SIZE, s->ramoopsMap));
 
-    if (!bringUpController(*s)) return;
+    logStage("usb: controller init starting");
+    if (!bringUpController(*s)) {
+        logStage("usb: bringUpController failed");
+        return;
+    }
+    logStage("usb: controller init success");
     gSession = s;
 
     uint8_t *txScratch = static_cast<uint8_t *>(IOMalloc(DMA_EP3_MAX_CHUNK));

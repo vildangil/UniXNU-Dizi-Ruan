@@ -104,7 +104,7 @@ PKG = DEVICE / 'package'
 STARTUP, EXEC, PE = 'osfmk/DEVELOPMENT/startup.o.json', 'bsd/DEVELOPMENT/kern_exec.o.json', 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
 objects = [
     # the boot-progress page (ruan's package/BootProgress.c) and the stand-ins for what dizi leaves out
-    compile_like(STARTUP, PKG / 'BootProgressRuan.c', OUT / 'BootProgressRuan.o'),
+    compile_like(STARTUP, PKG / 'BootProgressRuan.c', OUT / 'BootProgressRuan.o', ['-DRUAN_VIDEO=0']),   # no iris video on dizi yet
     compile_like(STARTUP, PKG / 'BootProgressRuanStubs.c', OUT / 'BootProgressRuanStubs.o'),
     # reboot into fastboot (ruan-autoreset, USB reboot-fastboot) and the crash banner's fault records
     compile_like(STARTUP, PKG / 'BootReset.c', OUT / 'BootReset.o'),
@@ -123,6 +123,21 @@ objects = [
     late_object(compile_cxx_like(PE, PKG / 'RuanBacklightSvc.cpp', OUT / 'RuanBacklightSvc.o'), 'RuanBacklightSvc.cpp'),
     # CPU frequency (EPSS vote, ruan-cpufreq=2)
     compile_like(STARTUP, PKG / 'RuanCpuFreq.c', OUT / 'RuanCpuFreq.o'),
+    # From the ruan port (agy-15-11-26): 120 Hz panel timing (ruan-120hz, off by default), the Adreno 710 power-up with the GMU/SQE
+    # firmware (RuanGpuPower.c, .cache/gpu-fw/RuanBuiltinFw.h from scripts/make-gpu-fw-header.py) and its HFI queues.
+    compile_like(STARTUP, PKG / 'RuanPanel120.c', OUT / 'RuanPanel120.o'),
+    compile_like(STARTUP, PKG / 'RuanGpuPower.c', OUT / 'RuanGpuPower.o', ['-I', str(DEVICE / '.cache/gpu-fw')]),
+    compile_like(STARTUP, PKG / 'AdrenoHfi.c', OUT / 'AdrenoHfi.o'),
+    # WCN6750 Wi-Fi host (WPSS) and its Qualcomm helpers, without the ath11k module (RUAN_WIFI_MODULE=0 on ruan): Wi-Fi comes later.
+    compile_cxx_like(PE, PKG / 'RuanWifiWpss.cpp', OUT / 'RuanWifiWpss.o'),
+    compile_cxx_like(PE, PKG / 'WpssProbe.cpp', OUT / 'WpssProbe.o'),
+    *[compile_like(STARTUP, PKG / f'{n}.c', OUT / f'{n}.o')
+      for n in ('QcomGlink', 'QcomMdt', 'QcomQmp', 'QcomQrtr', 'QcomRpmh', 'QcomSmem', 'QcomSmp2p', 'FatVolume')],
+    compile_like(EXEC, PKG / 'AdspFirmware.c', OUT / 'AdspFirmware.o'),
+    # Audio stages (ruan-audio=N, off by default)
+    compile_cxx_like(PE, PKG / 'RuanAudio.cpp', OUT / 'RuanAudio.o'),
+    compile_cxx_like(PE, PKG / 'RuanAdsp.cpp', OUT / 'RuanAdsp.o'),
+    *[compile_like(STARTUP, PKG / f'{n}.c', OUT / f'{n}.o') for n in ('ShengGpr', 'ShengAudioReach')],
 ]
 archive = OUT / 'libBootProgressRuan.a'
 archive.unlink(missing_ok=True)

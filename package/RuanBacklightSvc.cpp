@@ -230,6 +230,11 @@ class RuanBacklightSvc : public IOService {
     static void attachFired(OSObject *owner, IOTimerEventSource *sender) {
         RuanBacklightSvc *self = static_cast<RuanBacklightSvc *>(owner);   // see impersonate()
         if (!self || self->irqMode) return;
+        // dizi: with the line attached the first transfer timed out (GeniErrTimeout, TX watermark still set: seIrq never ran) although a
+        // polled DEV_ID read answered, so stay polled (1 ms, only while a transfer runs). ruan-bl-irq=1 attaches the line as on ruan.
+        unsigned irq = 0;
+        PE_parse_boot_argn("ruan-bl-irq", &irq, sizeof irq);
+        if (!irq) {ruan_bl_svc_stats[12] = 0; return;}
         if (!armcpu_spi_attach) {ruan_bl_svc_stats[12] = -1; return;}
         ruan_bl_svc_stats[14] = (int32_t)++self->attachTries;
         const int rc = armcpu_spi_attach(32 + kSpi, false, seIrq, nullptr, nullptr, nullptr);

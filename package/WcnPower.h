@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* From UniXNU-sheng package/WcnPower.h (BSD-2-Clause-Patent), unchanged but for this line. */
 #ifndef SHENG_WCN_POWER_H
 #define SHENG_WCN_POWER_H
 #ifdef __cplusplus

@@ -136,28 +136,44 @@ extern "C" {
 
 /* Read-only checks first: every clock running, then the engine holds I2C firmware; only then is the SE touched
  * (reading a clock-gated QUP block can bus-fault and reset the tablet, as LPASS did). */
+/* dizi: the SY7758 does not answer on ruan's QUP0 SE1 (svc "not answering", m_irq 40000000), so each candidate engine is
+ * checked the same way and asked for DEV_ID with one polled read; the first that answers becomes the primary chip's SE.
+ * Candidates: ruan's two SY7758 buses, SE1 0x984000 and SE4 0x990000 (gcc-parrot.c halt registers 0x27140 / 0x274dc). */
+static bool s_primary_is_se4 = false;
+static bool try_se(vm_offset_t gcc, uint64_t phys, uint32_t s_cbcr, char *why, size_t why_size) {
+    const uint32_t cbcr[] = {s_cbcr, 0x27004, 0x27008, 0x33000};
+    for (uint32_t off : cbcr) {
+        const uint32_t v = *(volatile uint32_t *)(gcc + off);
+        if (v & CLK_OFF) { snprintf(why, why_size, "%llx: clock off (GCC+%#x = %08x)", phys, off, v); return false; }
+    }
+    vm_offset_t se = ml_io_map((vm_offset_t)phys, (vm_size_t)SE_SIZE);
+    if (!se) { snprintf(why, why_size, "%llx: map failed", phys); return false; }
+    const uint32_t proto = ((*(volatile uint32_t *)(se + GENI_FW_REVISION_RO)) >> 8) & 0xff;
+    if (proto != PROTO_I2C) { snprintf(why, why_size, "%llx: protocol %u", phys, proto); return false; }
+    IOLockLock(s_lock);
+    s_se = se;
+    se_wr(GENI_DMA_MODE_EN, se_rd(GENI_DMA_MODE_EN) & ~1u);
+    se_wr(GENI_TX_PACKING_CFG0, 0x0007f8fe); se_wr(GENI_TX_PACKING_CFG1, 0x000ffefe);
+    se_wr(GENI_RX_PACKING_CFG0, 0x0007f8fe); se_wr(GENI_RX_PACKING_CFG1, 0x000ffefe);
+    uint8_t id = 0;
+    const uint32_t e = sy7758_read(SY7758_DEV_ID, &id);
+    IOLockUnlock(s_lock);
+    if (e) { snprintf(why, why_size, "%llx: no answer (%08x)", phys, e); s_se = 0; return false; }
+    snprintf(why, why_size, "%llx: id %02x", phys, id);
+    return true;
+}
+
 /* Every QUP0 clock running, then the SE mapped and holding I2C firmware; false (status says why) leaves the SE untouched. */
 static bool map_checked_se(void) {
     if (!s_lock) s_lock = IOLockAlloc();
     vm_offset_t gcc = ml_io_map((vm_offset_t)GCC_PHYS, (vm_size_t)GCC_SIZE);
     if (!gcc || !s_lock) { strlcpy(g_ruan_backlight.status, "map/lock failed", sizeof g_ruan_backlight.status); return false; }
-    for (uint32_t off : kGccCbcr) {
-        const uint32_t cbcr = *(volatile uint32_t *)(gcc + off);
-        if (cbcr & CLK_OFF) {
-            snprintf(g_ruan_backlight.status, sizeof g_ruan_backlight.status, "QUP0 clock off (GCC+%#x = %08x); SE not touched", off, cbcr);
-            IOLog("ruan-backlight: %s\n", g_ruan_backlight.status);
-            return false;
-        }
-    }
-    s_se = ml_io_map((vm_offset_t)SE_PHYS, (vm_size_t)SE_SIZE);
-    if (!s_se) { strlcpy(g_ruan_backlight.status, "SE map failed", sizeof g_ruan_backlight.status); return false; }
-    const uint32_t proto = (se_rd(GENI_FW_REVISION_RO) >> 8) & 0xff;
-    if (proto != PROTO_I2C) {
-        snprintf(g_ruan_backlight.status, sizeof g_ruan_backlight.status, "SE protocol %u, not I2C", proto);
-        IOLog("ruan-backlight: %s\n", g_ruan_backlight.status);
-        return false;
-    }
-    return true;
+    char a[64] = "", b[64] = "";
+    if (try_se(gcc, SE_PHYS, kGccCbcr[0], a, sizeof a)) return true;
+    if (try_se(gcc, 0x00990000ULL, 0x274dc, b, sizeof b)) { s_primary_is_se4 = true; return true; }
+    snprintf(g_ruan_backlight.status, sizeof g_ruan_backlight.status, "no SY7758: %s; %s", a, b);
+    IOLog("ruan-backlight: %s\n", g_ruan_backlight.status);
+    return false;
 }
 
 void ruan_backlight_init(void) {
@@ -395,6 +411,7 @@ char ruan_bl_mirror_status[96] = "mirror: not tried";
 static bool mirror_ready(void) {
     if (s_mirror >= 0) return s_mirror == 1;
     s_mirror = 0;
+    if (s_primary_is_se4) { strlcpy(ruan_bl_mirror_status, "mirror: SE4 is the primary chip (dizi)", sizeof ruan_bl_mirror_status); return false; }
     unsigned on = 1;
     PE_parse_boot_argn("ruan-bl-mirror", &on, sizeof on);
     if (!on) { strlcpy(ruan_bl_mirror_status, "mirror: off (ruan-bl-mirror=0)", sizeof ruan_bl_mirror_status); return false; }

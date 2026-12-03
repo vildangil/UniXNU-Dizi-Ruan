@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* From UniXNU-sheng package/QcomRpmh.h (BSD-2-Clause-Patent), unchanged. */
 /* RPMh for a remote processor's proxy votes: find a resource in the AOP command database (cmd-db) and turn a level into the index the
  * ARC resource takes, and describe the register writes of one active-only request in a TCS of the application processor's RSC, for
  * both register layouts (the RSC's major version 3 moved the TCS registers). Nothing here touches hardware: the owner applies the

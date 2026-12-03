@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* From UniXNU-sheng package/QcomRpmh.c (BSD-2-Clause-Patent), unchanged; asteroids uses it for the touch rails. */
 #include "QcomRpmh.h"
 
 static uint16_t le16(const uint8_t *p) {return (uint16_t)(p[0] | (uint16_t)p[1] << 8);}

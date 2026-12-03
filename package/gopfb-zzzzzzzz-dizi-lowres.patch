@@ -1,6 +1,6 @@
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
-@@ -490,7 +490,7 @@
+@@ -542,7 +542,7 @@
          };
          if(loop)loop->runAction(action,this,&args);else finishGpuSwap(status);
      }
@@ -9,7 +9,7 @@
      void stop(IOService *provider) override {
          stopVsync();
          transferred=false;for(auto &entry: validated)entry=nullptr;gpuRequest=nullptr;gpuRetired=false;
-@@ -590,6 +590,27 @@
+@@ -644,6 +644,27 @@
      // A swap the client submitted while the previous one was still on its way (transferred) is not kicked by the family again: without the
      // re-kick after each retirement it waited for the next submission (int-143: every offer came one frame late, a still screen showed the
      // previous frame until the user touched it again). A retirement inside a kick only asks the running kick to loop.
@@ -36,8 +36,8 @@
 +    }
      bool kicking=false,rekick=false;
      void kickSwapQueue() override {
-         armVsync();
-@@ -624,14 +645,14 @@
+         vsyncKicked=true;
+@@ -679,14 +700,14 @@
              uint32_t bw=0,bh=0;getDisplayDimensions(&bw,&bh);
              uint64_t blankLength=(uint64_t)bw*bh*4;
              if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||
@@ -55,7 +55,7 @@
                  native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
              }
              __asm__ volatile("dsb sy" ::: "memory");
-@@ -655,8 +676,8 @@
+@@ -710,8 +731,8 @@
             native_legacy_surface_width(surface)<width || native_legacy_surface_height(surface)<height ||
             !nativeScanoutFormat(native_legacy_surface_format(surface),native_legacy_surface_planes(surface)) ||
             PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||
@@ -66,18 +66,18 @@
              native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
          }
          // The diagnostic renderer repaints the page over the scanout until it is told the system owns the display; the GPU path needs that as much
-@@ -680,8 +701,9 @@
-                 }
-             }
-         }
+@@ -738,8 +759,9 @@
+         // ruan: start() checks the display SMMU bank once; with the persistent Data store the UFS driver enables it after the display
+         // starts (rbu140p-rbu148p: state 80000003 later, direct never on, every frame CPU-copied). Try again on the first frames.
+         if(!directOn && directRetries<600){directRetries++;startDirect();}
 +        if(lowScale!=1 && half){native_legacy_transfer_observed(kIOReturnUnsupported,request,0);return;}
          if(directOn && !half && !gpuBypass && latchRequest)stat(5);
 -        if(directOn && !half && !gpuBypass && !latchRequest) {
 +        if(directOn && lowScale==1 && !half && !gpuBypass && !latchRequest) {
-             if(!gpuWrote(request)) {transferred=true;return;}
+             if(syncReady!=request && !gpuWrote(request)) {transferred=true;return;}
+             syncReady=request;
              const int slot=directSlot(surface,memory);
-             if(slot>=0) {
-@@ -697,7 +719,7 @@
+@@ -765,7 +787,7 @@
          }
          directToBoot();
          stat(7);note(7,-1,request);
@@ -86,7 +86,7 @@
              // The GPU writes the scanout memory behind the CPU's back: the differential copy's picture of it is stale from now on.
              native_legacy_swap_stage(1);countFormat(half?7:6);
              shadowValid=false;gpuRequest=request;gpuTraceRequest=traceId(request);gpuLength=length;transferred=true;
-@@ -742,7 +764,14 @@
+@@ -810,7 +832,14 @@
          }
          uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
          uint64_t stored=UINT64_MAX;
@@ -102,7 +102,7 @@
              // Store only what changed since the previous frame (the scanout memory is slow device memory).
              uint64_t need=(uint64_t)width*height*4;
              // Differential copy is opt-in (fb-diff=1): on hardware it reads the whole source every frame and was not faster
-@@ -1005,9 +1034,14 @@
+@@ -1075,9 +1104,14 @@
          bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&
                     mapping->getLength()==video.v_rowBytes*video.v_height;
          if(valid) {

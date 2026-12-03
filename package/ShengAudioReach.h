@@ -35,6 +35,7 @@ extern "C" {
 #define AR_MOD_PCM_DEC 0x07001005u
 #define AR_MOD_I2S_SINK 0x0700100Au
 #define AR_MOD_CODEC_DMA_SOURCE 0x07001024u
+#define AR_MOD_CODEC_DMA_SINK 0x07001023u      /* ruan */
 
 #define AR_SG_PLAY 0x4001u
 #define AR_SG_SPEAKER 0x4005u
@@ -45,6 +46,7 @@ extern "C" {
 #define AR_IID_PLAY_CNV 0x6003u
 #define AR_IID_SPEAKER_I2S 0x6051u
 #define AR_IID_MIC_DMA 0x6070u
+#define AR_IID_SPEAKER_DMA 0x6052u               /* ruan: codec DMA RX sink (instance id of our own choosing) */
 #define AR_IID_CAP_CNV 0x6022u
 #define AR_IID_CAP_ENC 0x6023u
 #define AR_IID_CAP_SHMEM 0x6024u
@@ -62,6 +64,13 @@ uint32_t ar_config_speaker_device(uint8_t *out, uint32_t capacity, uint32_t port
 uint32_t ar_open_playback_stream(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token);
 uint32_t ar_config_playback_stream(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArFormat *f);
 uint32_t ar_config_playback_shmem(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArFormat *f);
+/* ruan: the speaker device graph is a codec DMA sink (LPAIF_RXTX RX-1 on parrot, PAL's CODEC_DMA-LPAIF_RXTX-RX-1), and the playback
+ * stream links to whatever sink instance the device graph has. intf_index: AudioReach CODEC_RX0 = 1, RX1 = 2, ...; channel_mask: bit 0
+ * first channel. */
+uint32_t ar_open_codec_rx_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token);
+uint32_t ar_config_codec_rx_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArFormat *f, uint32_t intf_index,
+                                   uint32_t channel_mask);
+uint32_t ar_open_playback_stream_to(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint32_t sink_iid);
 uint32_t ar_open_mic_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token);
 /* channel_mask: codec DMA channels in use (bit 0 first channel). */
 uint32_t ar_config_mic_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArFormat *f, uint32_t channel_mask);

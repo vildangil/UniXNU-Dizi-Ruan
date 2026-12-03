@@ -15,3 +15,18 @@ dizi-data-volume.patch
 dizi-memory-outside.patch
 # AppleKeyStore stand-in before launchd (aks=1 offline-key-events=1), from the ruan port.
 dizi-keystore-probe.patch
+# From the ruan port (agy-15-11-26, 2026-11-23): GPU sandbox grants, IOMFB counters, idle WFI, memory limits, data protection
+# (wallpaper posters), exit and slow-wait logs, VM free target, CPU placement. ruan-default-bootargs is not used: board.toml holds them.
+ruan-native-sandbox-grant-any.patch
+ruan-iomfb-method-counts.patch
+ruan-idle-wfi.patch
+ruan-memlimit-floor.patch
+ruan-grant-provider.patch
+ruan-memlimit-floor-memstat.patch
+ruan-owner-dataprotect.patch
+ruan-exit-reason-log.patch
+ruan-slow-wait-log.patch
+ruan-vm-free-target.patch
+ruan-cpu-placement.patch
+# Built-in kernel defaults (ruan-default-bootargs.patch with dizi's list): kernel-only arguments, so board.toml stays under 1000 bytes.
+dizi-default-bootargs.patch

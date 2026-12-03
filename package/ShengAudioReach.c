@@ -133,12 +133,27 @@ uint32_t ar_open_speaker_device(uint8_t *out, uint32_t capacity, uint32_t port, 
 
 uint32_t ar_open_playback_stream(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token)
 {
+    return ar_open_playback_stream_to(out, capacity, port, token, AR_IID_SPEAKER_I2S);
+}
+
+/* ruan: the same stream graph, linked to the given device graph sink. */
+uint32_t ar_open_playback_stream_to(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint32_t sink_iid)
+{
     static const Sg sg = {AR_SG_PLAY, PERF_LOW_LATENCY, DIR_RX, SCENARIO_PLAYBACK};
     static const Container c = {AR_SG_PLAY, POS_STREAM};
     static const Module m[] = {{AR_MOD_WR_SHMEM, AR_IID_PLAY_SHMEM, 0, 1}, {AR_MOD_PCM_DEC, AR_IID_PLAY_DEC, 1, 1},
                                {AR_MOD_PCM_CNV, AR_IID_PLAY_CNV, 1, 1}};
-    static const Link l[] = {{AR_IID_PLAY_SHMEM, AR_IID_PLAY_DEC}, {AR_IID_PLAY_DEC, AR_IID_PLAY_CNV}, {AR_IID_PLAY_CNV, AR_IID_SPEAKER_I2S}};
+    const Link l[] = {{AR_IID_PLAY_SHMEM, AR_IID_PLAY_DEC}, {AR_IID_PLAY_DEC, AR_IID_PLAY_CNV}, {AR_IID_PLAY_CNV, sink_iid}};
     return graph_open(out, capacity, port, token, &sg, &c, m, 3, l, 3);
+}
+
+/* ruan: device subgraph 0x4005 with one codec DMA sink (as the mic device graph, mirrored: one input, no output). */
+uint32_t ar_open_codec_rx_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token)
+{
+    static const Sg sg = {AR_SG_SPEAKER, PERF_LOW_LATENCY, DIR_RX, SCENARIO_PLAYBACK};
+    static const Container c = {AR_SG_SPEAKER, POS_GLOBAL_DEV};
+    static const Module m[] = {{AR_MOD_CODEC_DMA_SINK, AR_IID_SPEAKER_DMA, 1, 0}};
+    return graph_open(out, capacity, port, token, &sg, &c, m, 1, 0, 0);
 }
 
 uint32_t ar_open_mic_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token)
@@ -198,6 +213,25 @@ uint32_t ar_config_mic_device(uint8_t *out, uint32_t capacity, uint32_t port, ui
     put32(&w, LPAIF_RXTX); put32(&w, CODEC_TX3); put32(&w, channel_mask);
     param_end(&w, at);
     at = param_begin(&w, AR_IID_MIC_DMA, PARAM_HW_EP_POWER_MODE);
+    put32(&w, 0);
+    param_end(&w, at);
+    cmd_payload_end(&w, cmd);
+    return finish(&w);
+}
+
+/* ruan: media format, frame size factor, codec DMA interface (LPAIF_RXTX, intf_index, channels) and power mode of the RX sink. */
+uint32_t ar_config_codec_rx_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArFormat *f, uint32_t intf_index,
+                                   uint32_t channel_mask)
+{
+    W w;
+    begin(&w, out, capacity, port, AR_APM_IID, token, AR_OP_SET_CFG);
+    const uint32_t cmd = cmd_payload_start(&w);
+    hw_ep_mf(&w, AR_IID_SPEAKER_DMA, f);
+    frame_size_factor(&w, AR_IID_SPEAKER_DMA);
+    uint32_t at = param_begin(&w, AR_IID_SPEAKER_DMA, PARAM_CODEC_DMA_INTF);
+    put32(&w, LPAIF_RXTX); put32(&w, intf_index); put32(&w, channel_mask);
+    param_end(&w, at);
+    at = param_begin(&w, AR_IID_SPEAKER_DMA, PARAM_HW_EP_POWER_MODE);
     put32(&w, 0);
     param_end(&w, at);
     cmd_payload_end(&w, cmd);

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* From UniXNU-sheng package/AppsSmmuLock.h (BSD-2-Clause-Patent), unchanged but for this line. */
 #ifndef SHENG_APPS_SMMU_LOCK_H
 #define SHENG_APPS_SMMU_LOCK_H
 extern "C" bool sm8550_apps_smmu_lock(void) __attribute__((weak_import));

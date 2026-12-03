@@ -42,12 +42,13 @@ constexpr uint8_t kAddress = 0x2e, kDevCtl = 0x01, kDevId = 0x03, kBrtL = 0x10, 
 constexpr uint8_t kDevCtlRegisterMode = 0x80 | 0x01 | (2 << 1);
 // iPadOS works in 0..kMaxLevel; the chip gets that scaled into [kFloor, ruan-bl-max]. The nits range sets the slider's scale only.
 constexpr uint32_t kMinNits = 2, kMidNits = 140, kMaxNits = 500;
-constexpr uint32_t kMaxLevel = 4095, kFloor = 16, kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240;
+constexpr uint32_t kMaxLevel = 4095, kFloor = 16, kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240, kStartTries = 20;
 
 volatile uint32_t *gSe;
 uint32_t gHwMax = 1600;
 volatile uint32_t gIrqStatus;
 IOInterruptEventSource *volatile gInbox;
+uint32_t gMaxLateMs;   // dizi: longest delay of a service call past its transfer's deadline
 // The newest brightness asked for: goal << 16 | fade milliseconds, with bit 63 set while the work loop has not taken it.
 volatile uint64_t gRequest;
 // USB debug register access, run by the work loop between brightness writes: reg | value << 8 | write << 16, bit 31 while pending.
@@ -95,6 +96,7 @@ class RuanBacklightSvc : public IOService {
     IOInterruptEventSource *inbox = nullptr;
     uint32_t level = 0, from = 0, to = 0, target = 0, attachTries = 0;
     uint64_t start = 0, period = 0;
+    uint32_t startTries = 0;
 
     static uint64_t now() {return mach_absolute_time();}
     static uint64_t after(uint32_t ms) {uint64_t delta = 0; nanoseconds_to_absolutetime((uint64_t)ms * NSEC_PER_MSEC, &delta); return now() + delta;}
@@ -142,6 +144,7 @@ class RuanBacklightSvc : public IOService {
         int rc = 0;
         switch (step) {
         case StepReadId:
+            if (!ok && ++startTries < kStartTries) {step = StepNone; request->setTimeoutMS(kAttachMs); return;}   // dizi: asked again
             if (!ok) {fail(4, bus.error); started = true; step = StepNone; return;}   // the chip does not answer: never published
             g_ruan_backlight.dev_id = bus.data;
             rc = geni_i2c_start_read(&bus, kBrtL); step = StepReadLsb;
@@ -188,6 +191,11 @@ class RuanBacklightSvc : public IOService {
         kick();
     }
     void service() {
+        if (geni_i2c_busy(&bus) && now() > deadline) {   // dizi: how late this call is, the longest one, in ms (status line)
+            uint64_t ns = 0;
+            absolutetime_to_nanoseconds(now() - deadline, &ns);
+            if (ns / NSEC_PER_MSEC > gMaxLateMs) gMaxLateMs = (uint32_t)(ns / NSEC_PER_MSEC);
+        }
         uint32_t status = __atomic_exchange_n(&gIrqStatus, 0u, __ATOMIC_ACQUIRE);
         if (!irqMode) {
             const uint32_t direct = rd(gSe, GENI_M_IRQ_STATUS);
@@ -197,6 +205,9 @@ class RuanBacklightSvc : public IOService {
         if (status && geni_i2c_busy(&bus)) {
             const int result = geni_i2c_event(&bus, status);
             if (result != GeniPending) finished(result);
+            // dizi: the engine just moved on, so it gets a full deadline again. At boot the tick can come after the deadline; the data went
+            // into the FIFO and the very same call then cancelled the transfer (error 3, m_irq 40000000: TX watermark, no CMD_DONE yet).
+            else deadline = after(kStepDeadlineMs);
         }
         if (geni_i2c_busy(&bus) && now() >= deadline) {
             const int result = geni_i2c_timeout(&bus);
@@ -231,7 +242,7 @@ class RuanBacklightSvc : public IOService {
         RuanBacklightSvc *self = static_cast<RuanBacklightSvc *>(owner);   // see impersonate()
         if (!self || self->irqMode) return;
         // dizi: with the line attached the first transfer timed out (GeniErrTimeout, TX watermark still set: seIrq never ran) although a
-        // polled DEV_ID read answered, so stay polled (1 ms, only while a transfer runs). ruan-bl-irq=1 attaches the line as on ruan.
+        // polled DEV_ID read answered, so it is polled by default (1 ms, only while a transfer runs). ruan-bl-irq=1 attaches the line as on ruan.
         unsigned irq = 0;
         PE_parse_boot_argn("ruan-bl-irq", &irq, sizeof irq);
         if (!irq) {ruan_bl_svc_stats[12] = 0; return;}
@@ -278,8 +289,8 @@ class RuanBacklightSvc : public IOService {
         return kIOReturnSuccess;
     }
     static void fail(int stage, int error) {ruan_bl_svc_stats[9] = error; ruan_bl_svc_stats[0] = -stage;
-        snprintf(g_ruan_backlight.status, sizeof g_ruan_backlight.status, "svc: SY7758 not answering (error %d, m_irq %08x)", error,
-                 g_ruan_backlight.last_irq);}
+        snprintf(g_ruan_backlight.status, sizeof g_ruan_backlight.status, "svc: SY7758 not answering (error %d, m_irq %08x) late %u ms", error,
+                 g_ruan_backlight.last_irq, gMaxLateMs);}
     void publish(uint32_t value) {
         OSDictionary *brightness = OSDictionary::withCapacity(3), *milliNits = OSDictionary::withCapacity(3), *parameters = OSDictionary::withCapacity(2);
         OSNumber *min = OSNumber::withNumber(0ULL, 32), *max = OSNumber::withNumber(kMaxLevel, 32), *current = OSNumber::withNumber(value, 32);
@@ -376,8 +387,8 @@ class RuanBacklightSvc : public IOService {
         publish(level);
         registerService();
         ruan_bl_svc_stats[0] = impersonated ? 4 : 3;
-        snprintf(g_ruan_backlight.status, sizeof g_ruan_backlight.status, "svc: SY7758 id %02x, boot level %u, cap %u, %s",
-                 g_ruan_backlight.dev_id, bootHw, gHwMax, impersonated ? "published as AppleARMBacklight" : "published, no conformance");
+        snprintf(g_ruan_backlight.status, sizeof g_ruan_backlight.status, "svc: SY7758 id %02x, boot level %u, cap %u, %s, tries %u late %u ms",
+                 g_ruan_backlight.dev_id, bootHw, gHwMax, impersonated ? "as AppleARMBacklight" : "no conformance", startTries + 1, gMaxLateMs);
     }
 public:
     bool startBacklight(volatile uint32_t *se) {
